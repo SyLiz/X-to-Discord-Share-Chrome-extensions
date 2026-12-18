@@ -15,6 +15,8 @@ function createShareButton() {
   button.className = "share-to-discord";
   button.innerHTML = discordIconSVG;
   button.title = "Share to Discord";
+  button.setAttribute("aria-label", "Share to Discord");
+  button.type = "button";
 
   Object.assign(button.style, {
     width: "32px",
@@ -69,12 +71,12 @@ function createShareButton() {
         if (webhooks && webhooks.length > 0) {
           // If there's only one webhook, send directly
           if (webhooks.length === 1) {
-            sendToDiscord(link, button, webhooks[0].url, post).finally(() => {
+            sendToDiscord(link, button, webhooks[0].url).finally(() => {
               isProcessing = false;
             });
           } else {
             // If there are multiple, show the selector
-            showWebhookSelector(link, button, webhooks, post);
+            showWebhookSelector(link, button, webhooks);
             isProcessing = false; // Unlock immediately after showing selector
           }
         } else {
@@ -90,7 +92,7 @@ function createShareButton() {
   return button;
 }
 
-function showWebhookSelector(link, button, webhooks, post) {
+function showWebhookSelector(link, button, webhooks) {
   // Remove existing selector if any
   const existingSelector = document.getElementById(
     "discord-webhook-context-backdrop"
@@ -99,15 +101,14 @@ function showWebhookSelector(link, button, webhooks, post) {
     existingSelector.remove();
   }
 
-  // Create a full-page backdrop to capture clicks
+  // Create a full-viewport backdrop to capture clicks
   const backdrop = document.createElement("div");
   backdrop.id = "discord-webhook-context-backdrop";
   Object.assign(backdrop.style, {
-    position: "absolute",
-    top: "0",
-    left: "0",
+    position: "fixed",
+    inset: "0",
     width: "100%",
-    height: `${document.body.scrollHeight}px`,
+    height: "100%",
     backgroundColor: "transparent",
     zIndex: "9998",
   });
@@ -143,10 +144,10 @@ function showWebhookSelector(link, button, webhooks, post) {
   }
 
   Object.assign(selectorContainer.style, {
-    position: "absolute",
-    top: `${rect.top + window.scrollY + 82}px`,
-    left: `${rect.right + window.scrollX}px`,
-    transform: "translate(-100%, -100%)",
+    position: "fixed",
+    top: "0px",
+    left: "0px",
+    visibility: "hidden",
     backgroundColor: menuBackgroundColor,
     border: `1px solid ${menuBorderColor}`,
     borderRadius: "12px",
@@ -154,6 +155,8 @@ function showWebhookSelector(link, button, webhooks, post) {
     zIndex: "9999",
     boxShadow: "0 4px 12px rgba(0,0,0,0.2)",
     minWidth: "220px",
+    maxHeight: "min(60vh, 360px)",
+    overflowY: "auto",
   });
 
   // Clicks on the backdrop will close it.
@@ -196,7 +199,7 @@ function showWebhookSelector(link, button, webhooks, post) {
 
     webhookButton.onclick = (e) => {
       e.stopPropagation();
-      sendToDiscord(link, button, webhook.url, post);
+      sendToDiscord(link, button, webhook.url);
       document.body.removeChild(backdrop);
     };
     item.appendChild(webhookButton);
@@ -206,6 +209,18 @@ function showWebhookSelector(link, button, webhooks, post) {
 
   backdrop.appendChild(selectorContainer);
   document.body.appendChild(backdrop);
+
+  // Position the menu next to the button, flipping above it if needed.
+  const menuRect = selectorContainer.getBoundingClientRect();
+  let top = rect.bottom + 6;
+  if (top + menuRect.height > window.innerHeight - 8) {
+    top = Math.max(8, rect.top - menuRect.height - 6);
+  }
+  const maxLeft = Math.max(8, window.innerWidth - menuRect.width - 8);
+  const left = Math.min(Math.max(8, rect.right - menuRect.width), maxLeft);
+  selectorContainer.style.top = `${top}px`;
+  selectorContainer.style.left = `${left}px`;
+  selectorContainer.style.visibility = "visible";
 }
 
 function detectAndStoreTheme() {
@@ -219,9 +234,12 @@ function addShareButtons() {
   const posts = document.querySelectorAll("article");
 
   posts.forEach((post) => {
+    // Skip quoted posts nested inside another article; the outer post owns the button.
+    if (post.parentElement && post.parentElement.closest("article")) return;
     if (post.querySelector(".share-to-discord")) return;
+    if (!getPostUrl(post)) return; // Skip ads or posts without a status link
 
-    const actionBar = post.querySelector('[role="group"]');
+    const actionBar = getActionBar(post);
     if (!actionBar) return;
 
     // Make the action bar relative positioned and add padding for the button space
@@ -234,153 +252,125 @@ function addShareButtons() {
   });
 }
 
-function hasMultipleImages(post) {
-  // Primary method: Check for multiple image containers (most reliable)
-  const imageContainers = post.querySelectorAll('[data-testid="tweetPhoto"]');
+// Finds the tweet engagement bar, not the video player's own role="group"
+// (which is also used for video media and would place the button inside it).
+function getActionBar(post) {
+  const groups = getOwnedElements(post, '[role="group"]');
+  const engagementSelector = [
+    '[data-engagement-action="reply"]',
+    '[data-engagement-action="retweet"]',
+    '[data-engagement-action="like"]',
+    '[data-engagement-action="share"]',
+    'button[aria-label*="Reply" i]',
+    'button[aria-label*="Repost" i]',
+    'button[aria-label*="Like" i]',
+  ].join(", ");
 
-  if (imageContainers.length > 1) {
-    return true;
-  }
-
-  // Secondary method: Check for multiple unique photo numbers in links
-  const photoLinks = post.querySelectorAll('a[href*="/photo/"]');
-
-  if (photoLinks.length > 1) {
-    const photoNumbers = Array.from(photoLinks)
-      .map((link) => {
-        const match = link.getAttribute("href").match(/\/photo\/(\d+)/);
-        return match ? match[1] : null;
+  return (
+    groups.find((group) => group.querySelector(engagementSelector)) ||
+    groups
+      .filter((group) => {
+        if (group.querySelector("video")) return false;
+        const label = group.getAttribute("aria-label") || "";
+        return !/^(video|seek slider)$/i.test(label.trim());
       })
-      .filter((num) => num !== null);
+      .pop() ||
+    null
+  );
+}
 
-    const uniqueNumbers = new Set(photoNumbers);
+// Returns elements belonging to this post only, excluding quoted/nested posts.
+function getOwnedElements(post, selector) {
+  return Array.from(post.querySelectorAll(selector)).filter((el) => {
+    const ownerArticle = el.closest("article");
+    if (ownerArticle && ownerArticle !== post) return false;
 
-    if (uniqueNumbers.size > 1) {
-      return true;
+    const linkContainer = el.closest('[role="link"]');
+    if (linkContainer && linkContainer !== post && post.contains(linkContainer)) {
+      return false;
     }
-  }
-
-  // Tertiary method: Check for image grid structure
-  const imageGrid = post.querySelector('[data-testid="tweetPhoto"]');
-  if (imageGrid) {
-    const gridImages = imageGrid.querySelectorAll('img[src*="pbs.twimg.com"]');
-
-    if (gridImages.length > 1) {
-      return true;
-    }
-  }
-
-  // Quaternary method: Check for multiple actual post images (most conservative)
-  const imageElements = post.querySelectorAll('img[src*="pbs.twimg.com"]');
-  const actualImages = Array.from(imageElements).filter((img) => {
-    const src = img.src;
-    // Only count actual post images, not profile pictures or other small images
-    return (
-      src.includes("pbs.twimg.com/media/") &&
-      (src.includes("large") || src.includes("medium") || src.includes("small"))
-    );
-  });
-
-  if (actualImages.length > 1) {
     return true;
-  }
+  });
+}
 
-  return false;
+// Normalize any x.com/twitter.com status link (relative or absolute, with or
+// without /photo/... or query strings) to its canonical base status URL.
+function normalizeStatusUrl(href) {
+  if (!href) return null;
+  try {
+    const url = new URL(href, "https://x.com");
+    if (!/^(www\.|mobile\.)?(x|twitter)\.com$/i.test(url.hostname)) {
+      return null;
+    }
+    const match =
+      url.pathname.match(/^\/[^/]+\/status\/\d+/) ||
+      url.pathname.match(/^\/i\/web\/status\/\d+/);
+    if (!match) return null;
+    return `https://x.com${match[0]}`;
+  } catch (e) {
+    return null;
+  }
 }
 
 function getPostUrl(post) {
-  // First, check if this post has multiple images
-  if (hasMultipleImages(post)) {
-    // Look for photo links to extract the base URL
-    const photoLinks = post.querySelectorAll('a[href*="/photo/"]');
-
-    if (photoLinks.length > 0) {
-      // Get the first photo link and extract the base URL
-      let firstPhotoUrl = photoLinks[0].getAttribute("href");
-
-      // Handle relative URLs
-      if (firstPhotoUrl.startsWith("/")) {
-        firstPhotoUrl = "https://x.com" + firstPhotoUrl;
-      }
-
-      // Extract base URL by removing the /photo/number part
-      const baseUrlMatch = firstPhotoUrl.match(
-        /^(https?:\/\/[^\/]+)(\/status\/[^\/]+)/
-      );
-
-      if (baseUrlMatch) {
-        const baseUrl = baseUrlMatch[1] + baseUrlMatch[2];
-        return baseUrl;
-      }
-    }
-
-    // Fallback: try to find any status link in the post
-    const statusLink = post.querySelector('a[href*="/status/"]');
-    if (statusLink) {
-      const fallbackUrl = `https://x.com${statusLink.getAttribute("href")}`;
-      return fallbackUrl;
-    }
+  if (!post) return null;
+  const statusLinks = getOwnedElements(post, 'a[href*="/status/"]');
+  for (const link of statusLinks) {
+    const url = normalizeStatusUrl(link.getAttribute("href"));
+    if (url) return url;
   }
-
-  // Fallback to original behavior for single images or no images
-  const anchor = post.querySelector('a[href*="/status/"]');
-  const result = anchor ? `https://x.com${anchor.getAttribute("href")}` : null;
-  return result;
+  return null;
 }
 
-function sendToDiscord(postUrl, button, webhookUrl, post) {
-  // Check if current DOM URL has photo/{number} and is the same post
+// Rewrite x.com / twitter.com links to fixupx.com for better Discord embeds.
+// A trailing "?" is appended (any existing query/hash is dropped).
+function toFixupxUrl(url) {
+  try {
+    const parsed = new URL(url);
+    if (/^(www\.|mobile\.)?(x|twitter)\.com$/i.test(parsed.hostname)) {
+      parsed.hostname = "fixupx.com";
+    }
+    return `${parsed.origin}${parsed.pathname}?`;
+  } catch (e) {
+    return url;
+  }
+}
+
+function sendToDiscord(postUrl, button, webhookUrl) {
+  // If the user is viewing a specific photo of this same post, share that
+  // photo URL; otherwise share the canonical status URL.
   let finalUrl = postUrl;
   const currentUrl = window.location.href;
 
-  // Check if current URL contains photo/{number}
-  const photoMatch = currentUrl.match(/\/photo\/(\d+)/);
-
-  if (photoMatch) {
-    // Extract the base URL by removing the photo/{number} part from current URL
-    const currentBaseUrl = currentUrl.replace(/\/photo\/\d+.*$/, "");
-    const postBaseUrl = postUrl.replace(/\/photo\/\d+.*$/, "");
-
-    // Check if the base URLs match (same post)
-    // Also check if postUrl is already the base URL (no photo/ in it)
-    if (currentBaseUrl === postBaseUrl || currentBaseUrl === postUrl) {
-      // Use the DOM URL with photo/{number} instead
+  if (/\/photo\/\d+/.test(currentUrl)) {
+    const currentBaseUrl = normalizeStatusUrl(currentUrl);
+    const postBaseUrl = normalizeStatusUrl(postUrl);
+    if (currentBaseUrl && currentBaseUrl === postBaseUrl) {
       finalUrl = currentUrl;
     }
   }
 
-  // Legacy logic for multiple image posts (keeping for backward compatibility)
-  if (post && hasMultipleImages(post) && finalUrl === postUrl) {
-    // For multiple image posts, remove photo/{num} from the URL to get base URL
-    const cleanedUrl = postUrl.replace(/\/photo\/\d+.*$/, "");
-    if (cleanedUrl !== postUrl) {
-      finalUrl = cleanedUrl;
-    }
-  }
+  finalUrl = toFixupxUrl(finalUrl);
 
   return fetch(webhookUrl, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ content: `📢 ${finalUrl}` }),
   })
-    .then((res) => {
+    .then(async (res) => {
       if (res.ok) {
         showSuccess(button);
-      } else {
-        // Handle Discord API rate limits or other errors
-        res
-          .json()
-          .then((body) => {
-            alert(
-              `Failed to send to Discord: ${body.message || "Unknown error"}`
-            );
-          })
-          .catch(() => {
-            alert(
-              "Failed to send to Discord and could not parse error response."
-            );
-          });
+        return;
       }
+      // Handle Discord API rate limits or other errors
+      let message = "Unknown error";
+      try {
+        const body = await res.json();
+        if (body && body.message) message = body.message;
+      } catch (e) {
+        message = "could not parse error response";
+      }
+      alert(`Failed to send to Discord: ${message}`);
     })
     .catch((err) => {
       console.error("Error sending to Discord:", err);
@@ -408,30 +398,32 @@ function initializeShareButtons() {
   // Add buttons to existing posts
   addShareButtons();
 
-  // Set up MutationObserver to watch for new posts
-  const observer = new MutationObserver((mutations) => {
-    let shouldCheckForNewPosts = false;
-
-    mutations.forEach((mutation) => {
-      // Check if new nodes were added
-      if (mutation.type === "childList" && mutation.addedNodes.length > 0) {
-        mutation.addedNodes.forEach((node) => {
-          // Check if the added node is an article (post) or contains articles
-          if (node.nodeType === Node.ELEMENT_NODE) {
-            if (node.tagName === "ARTICLE" || node.querySelector("article")) {
-              shouldCheckForNewPosts = true;
-            }
-          }
-        });
-      }
+  let renderScheduled = false;
+  const scheduleAddShareButtons = () => {
+    if (renderScheduled) return;
+    renderScheduled = true;
+    requestAnimationFrame(() => {
+      renderScheduled = false;
+      addShareButtons();
     });
+  };
 
-    // Only run addShareButtons if we detected new posts
-    if (shouldCheckForNewPosts) {
-      // Use requestAnimationFrame to batch multiple rapid changes
-      requestAnimationFrame(() => {
-        addShareButtons();
-      });
+  // Set up MutationObserver to watch for new posts and late-loaded action bars
+  const observer = new MutationObserver((mutations) => {
+    for (const mutation of mutations) {
+      if (mutation.type !== "childList" || mutation.addedNodes.length === 0) {
+        continue;
+      }
+      for (const node of mutation.addedNodes) {
+        if (node.nodeType !== Node.ELEMENT_NODE) continue;
+        if (
+          node.matches("article, [role='group'], a[href*='/status/']") ||
+          node.querySelector("article, [role='group'], a[href*='/status/']")
+        ) {
+          scheduleAddShareButtons();
+          return;
+        }
+      }
     }
   });
 
@@ -442,19 +434,18 @@ function initializeShareButtons() {
   });
 
   // Also handle dynamic content loading (for infinite scroll, etc.)
-  // Listen for scroll events to handle lazy-loaded content
   let scrollTimeout;
-  window.addEventListener("scroll", () => {
-    clearTimeout(scrollTimeout);
-    scrollTimeout = setTimeout(() => {
-      addShareButtons();
-    }, 100); // Small delay to batch scroll events
-  });
+  window.addEventListener(
+    "scroll",
+    () => {
+      clearTimeout(scrollTimeout);
+      scrollTimeout = setTimeout(addShareButtons, 100);
+    },
+    { passive: true }
+  );
 
   // Handle URL changes (for SPA navigation)
   let currentUrl = window.location.href;
-
-  // Use a more reliable method to detect URL changes
   const checkForUrlChange = () => {
     if (window.location.href !== currentUrl) {
       currentUrl = window.location.href;
@@ -466,32 +457,22 @@ function initializeShareButtons() {
     }
   };
 
-  // Watch for URL changes using multiple methods
+  // Content scripts run in an isolated world, so overriding history.pushState
+  // here cannot see the page's own SPA navigation calls. Watch the title and
+  // popstate/hashchange events, plus a cheap URL poll for full coverage.
   const titleElement = document.querySelector("title");
   if (titleElement) {
     const urlObserver = new MutationObserver(checkForUrlChange);
     urlObserver.observe(titleElement, {
       childList: true,
       subtree: true,
+      characterData: true,
     });
   }
 
-  // Also listen for popstate events (back/forward navigation)
   window.addEventListener("popstate", checkForUrlChange);
-
-  // Listen for pushstate/replacestate events
-  const originalPushState = history.pushState;
-  const originalReplaceState = history.replaceState;
-
-  history.pushState = function (...args) {
-    originalPushState.apply(history, args);
-    setTimeout(checkForUrlChange, 100);
-  };
-
-  history.replaceState = function (...args) {
-    originalReplaceState.apply(history, args);
-    setTimeout(checkForUrlChange, 100);
-  };
+  window.addEventListener("hashchange", checkForUrlChange);
+  setInterval(checkForUrlChange, 1000);
 }
 
 // Initialize when the page is ready
