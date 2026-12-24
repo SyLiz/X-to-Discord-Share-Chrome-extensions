@@ -234,13 +234,26 @@ function addShareButtons() {
   const posts = document.querySelectorAll("article");
 
   posts.forEach((post) => {
-    // Skip quoted posts nested inside another article; the outer post owns the button.
-    if (post.parentElement && post.parentElement.closest("article")) return;
-    if (post.querySelector(".share-to-discord")) return;
-    if (!getPostUrl(post)) return; // Skip ads or posts without a status link
+    const postUrl = getPostUrl(post);
+    if (!postUrl) return; // Skip ads or posts without a status link
 
     const actionBar = getActionBar(post);
     if (!actionBar) return;
+
+    // If this article is a quoted post nested inside a real post, the outer
+    // article owns the share button. Wrapper articles (e.g. repost wrappers)
+    // have no own URL/action bar, so their nested real article is used instead.
+    const ancestorArticle =
+      post.parentElement && post.parentElement.closest("article");
+    if (
+      ancestorArticle &&
+      getPostUrl(ancestorArticle) &&
+      getActionBar(ancestorArticle)
+    ) {
+      return;
+    }
+
+    if (actionBar.querySelector(".share-to-discord")) return;
 
     // Make the action bar relative positioned and add padding for the button space
     actionBar.style.position = "relative";
